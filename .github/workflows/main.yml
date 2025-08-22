@@ -1,0 +1,56 @@
+name: Build BananaDroid ROM
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-rom:
+    runs-on: ubuntu-20.04
+
+    env:
+      DEVICE_CODENAME: gts8
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      - name: Set Up Build Environment
+        run: |
+          chmod +x setup.sh
+          ./setup.sh
+
+      - name: Initialize BananaDroid Source
+        run: |
+          chmod +x init.sh
+          ./init.sh
+
+      - name: Device-Specific Setup
+        run: |
+          chmod +x device_setup.sh
+          ./device_setup.sh
+
+      - name: Build BananaDroid ROM
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Upload Build Output (ROM ZIP)
+        uses: actions/upload-artifact@v3
+        with:
+          name: BananaDroid-ROM
+          path: out/target/product/${{ env.DEVICE_CODENAME }}/BananaDroid-*-Official-gts8-*.zip
+
+      - name: Upload Boot Image
+        uses: actions/upload-artifact@v3
+        with:
+          name: boot.img
+          path: out/target/product/${{ env.DEVICE_CODENAME }}/boot.img
+
+      - name: Upload Recovery Image
+        uses: actions/upload-artifact@v3
+        with:
+          name: recovery.img
+          path: out/target/product/${{ env.DEVICE_CODENAME }}/recovery.img
