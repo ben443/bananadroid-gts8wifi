@@ -1,56 +1,68 @@
-name: Build BananaDroid ROM
+name: Validate BananaDroid 14 Port
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
-  build-rom:
-    runs-on: ubuntu-20.04
-
-    env:
-      DEVICE_CODENAME: gts8
-
+  validate:
+    name: Validate Port Scripts, Manifest & Configs
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Set Up Build Environment
+      - name: Validate Shell Scripts
         run: |
-          chmod +x setup.sh
-          ./setup.sh
+          bash -n setup.sh init.sh device_setup.sh build.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S warning setup.sh init.sh device_setup.sh build.sh
+          fi
 
-      - name: Initialize BananaDroid Source
+      - name: Validate Local Manifest XML
         run: |
-          chmod +x init.sh
-          ./init.sh
+          python3 -c '
+          import xml.etree.ElementTree as ET
+          tree = ET.parse("local_manifests/gts8wifi.xml")
+          projects = tree.getroot().findall("project")
+          assert len(projects) == 6, f"Expected 6 projects, got {len(projects)}"
+          paths = {p.attrib["path"] for p in projects}
+          for req in [
+              "device/samsung/gts8wifi",
+              "vendor/samsung/gts8wifi",
+              "kernel/samsung/sm8450",
+              "kernel/samsung/sm8450-devicetrees",
+              "kernel/samsung/sm8450-modules",
+              "prebuilts/clang/kernel/linux-x86/clang-r416183b",
+          ]:
+              assert req in paths, f"Missing project path: {req}"
+          print("Manifest XML valid:", sorted(paths))
+          '
 
-      - name: Device-Specific Setup
+      - name: Validate Python Vendor Adapter
         run: |
-          chmod +x device_setup.sh
-          ./device_setup.sh
+          python3 -m py_compile scripts/adapt_vendor_bp.py
+          python3 scripts/adapt_vendor_bp.py --help >/dev/null
 
-      - name: Build BananaDroid ROM
+      - name: Verify BananaDroid 14 Port Invariants
         run: |
-          chmod +x build.sh
-          ./build.sh
-
-      - name: Upload Build Output (ROM ZIP)
-        uses: actions/upload-artifact@v3
-        with:
-          name: BananaDroid-ROM
-          path: out/target/product/${{ env.DEVICE_CODENAME }}/BananaDroid-*-Official-gts8-*.zip
-
-      - name: Upload Boot Image
-        uses: actions/upload-artifact@v3
-        with:
-          name: boot.img
-          path: out/target/product/${{ env.DEVICE_CODENAME }}/boot.img
-
-      - name: Upload Recovery Image
-        uses: actions/upload-artifact@v3
-        with:
-          name: recovery.img
-          path: out/target/product/${{ env.DEVICE_CODENAME }}/recovery.img
+          for f in \
+            port/device/samsung/gts8wifi/AndroidProducts.mk \
+            port/device/samsung/gts8wifi/banana_gts8wifi.mk \
+            port/device/samsung/gts8wifi/Android.bp \
+            port/device/samsung/gts8wifi/Android.mk \
+            port/device/samsung/gts8wifi/BoardConfig.mk \
+            port/device/samsung/gts8wifi/device.mk \
+            port/patches/arpal_lx_opt_out.patch \
+            port/patches/hardware_samsung_fingerprint_v3.patch; do
+            test -s "$f" || { echo "Missing or empty: $f" >&2; exit 1; }
+          done
+          ! grep -rn "vendor/lineage/" port/device/samsung/gts8wifi/
+          ! grep -rn "install_symlink" port/device/samsung/gts8wifi/Android.bp
+          grep -Fq "PRODUCT_NAME := banana_gts8wifi" port/device/samsung/gts8wifi/banana_gts8wifi.mk
+          grep -Fq "PRODUCT_DEVICE := gts8wifi" port/device/samsung/gts8wifi/banana_gts8wifi.mk

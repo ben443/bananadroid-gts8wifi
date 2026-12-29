@@ -1,0 +1,374 @@
+name: Build BananaDroid 14 ROM (gts8wifi)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label (e.g. ubuntu-24.04, self-hosted, or a larger GitHub runner label)"
+        type: string
+        default: "ubuntu-24.04"
+      edition:
+        description: "ROM edition"
+        type: choice
+        options:
+          - vanilla
+          - gapps
+        default: vanilla
+      build_variant:
+        description: "Android build variant"
+        type: choice
+        options:
+          - userdebug
+          - user
+          - eng
+        default: userdebug
+      build_target:
+        description: "Make target (banana = full ROM zip)"
+        type: choice
+        options:
+          - banana
+          - bootimage
+          - recoveryimage
+          - vendorbootimage
+        default: banana
+      clean_mode:
+        description: "Clean mode before compiling"
+        type: choice
+        options:
+          - none
+          - installclean
+          - clean
+        default: none
+      skip_init:
+        description: "Skip init.sh (reuse existing ROM_DIR on self-hosted runners)"
+        type: boolean
+        default: false
+      upload_release:
+        description: "Publish build outputs to GitHub Releases"
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-rom-${{ inputs.runner }}-${{ inputs.build_target }}
+  cancel-in-progress: false
+
+jobs:
+  build-rom:
+    name: Build BananaDroid 14 (${{ inputs.build_target }} / ${{ inputs.edition }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+
+    env:
+      DEVICE_CODENAME: gts8wifi
+      NON_INTERACTIVE: "true"
+      BANANA_BUILD_TYPE: UNOFFICIAL
+
+    steps:
+      - name: Checkout Port Repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Disk Space & Workspace Path
+        id: workspace
+        run: |
+          set -euo pipefail
+          echo "=== Initial Disk & Memory ==="
+          df -h
+          free -h
+          echo "CPUs: $(nproc --all)"
+
+          IS_SELF_HOSTED="false"
+          if [[ "${{ inputs.runner }}" == *"self-hosted"* ]]; then
+            IS_SELF_HOSTED="true"
+          fi
+          echo "is_self_hosted=$IS_SELF_HOSTED" >> "$GITHUB_OUTPUT"
+
+          if [ "$IS_SELF_HOSTED" = "false" ]; then
+            echo "Freeing disk space on ephemeral GitHub-hosted runner..."
+            sudo rm -rf \
+              /usr/share/dotnet \
+              /usr/local/lib/android \
+              /opt/ghc \
+              /opt/hostedtoolcache/CodeQL \
+              /usr/local/.ghcup \
+              /usr/share/swift \
+              /usr/local/share/boost \
+              /usr/local/share/powershell \
+              /usr/local/share/chromium \
+              /usr/share/miniconda \
+              /opt/az || true
+            if command -v docker >/dev/null 2>&1; then
+              sudo docker system prune -af || true
+            fi
+            sudo apt-get clean || true
+
+            # Pick the filesystem with the most free space (/mnt ephemeral SSD vs /)
+            ROOT_AVAIL_KB=$(df -Pk / | awk 'NR==2 {print $4}')
+            MNT_AVAIL_KB=0
+            if [ -d /mnt ] && mountpoint -q /mnt 2>/dev/null; then
+              MNT_AVAIL_KB=$(df -Pk /mnt | awk 'NR==2 {print $4}')
+            fi
+
+            if [ "$MNT_AVAIL_KB" -gt "$ROOT_AVAIL_KB" ]; then
+              ROM_DIR="/mnt/bananadroid"
+              sudo mkdir -p "$ROM_DIR"
+              sudo chown -R "$(id -u):$(id -g)" "$ROM_DIR"
+            else
+              ROM_DIR="$HOME/android/bananadroid"
+              mkdir -p "$ROM_DIR"
+            fi
+
+            CCACHE_SIZE="10G"
+            USE_CCACHE="0"
+          else
+            ROM_DIR="${RUNNER_WORKSPACE}/bananadroid"
+            mkdir -p "$ROM_DIR"
+            CCACHE_SIZE="50G"
+            USE_CCACHE="1"
+          fi
+
+          AVAIL_GB=$(df -BG "$ROM_DIR" | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+          echo "ROM_DIR=$ROM_DIR" >> "$GITHUB_ENV"
+          echo "CCACHE_SIZE=$CCACHE_SIZE" >> "$GITHUB_ENV"
+          echo "USE_CCACHE=$USE_CCACHE" >> "$GITHUB_ENV"
+          echo "Selected ROM_DIR=$ROM_DIR (${AVAIL_GB}GB free)"
+
+          if [ "${{ inputs.build_target }}" = "banana" ] && [ "$AVAIL_GB" -lt 180 ]; then
+            echo "::warning::Available disk space (${AVAIL_GB}GB) is below the ~200GB+ typically required for a full BananaDroid 14 build. Consider using a larger GitHub runner or a self-hosted runner if the build runs out of space."
+          fi
+
+          echo "=== Disk After Cleanup ==="
+          df -h
+
+      - name: Configure Swap & Build Parallelism
+        run: |
+          set -euo pipefail
+          TOTAL_RAM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          TOTAL_SWAP_MB=$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo)
+          CPU_COUNT=$(nproc --all)
+
+          echo "Detected RAM: ${TOTAL_RAM_MB}MB | Swap: ${TOTAL_SWAP_MB}MB | CPUs: ${CPU_COUNT}"
+
+          if [ "${{ steps.workspace.outputs.is_self_hosted }}" = "false" ] && [ "$TOTAL_RAM_MB" -lt 28000 ] && [ "$TOTAL_SWAP_MB" -lt 12000 ]; then
+            SWAP_FILE="/swapfile_rom"
+            # Place swap on / if ROM_DIR is on /mnt (and vice versa) so it doesn't eat ROM_DIR space
+            if [[ "$ROM_DIR" == /mnt/* ]]; then
+              SWAP_AVAIL_GB=$(df -BG / | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+              SWAP_FILE="/swapfile_rom"
+            elif [ -d /mnt ] && mountpoint -q /mnt 2>/dev/null; then
+              SWAP_AVAIL_GB=$(df -BG /mnt | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+              SWAP_FILE="/mnt/swapfile_rom"
+            else
+              SWAP_AVAIL_GB=$(df -BG / | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+            fi
+
+            if [ "$SWAP_AVAIL_GB" -ge 20 ]; then
+              echo "Provisioning 16GB swapfile at $SWAP_FILE..."
+              sudo fallocate -l 16G "$SWAP_FILE"
+              sudo chmod 600 "$SWAP_FILE"
+              sudo mkswap "$SWAP_FILE"
+              sudo swapon "$SWAP_FILE"
+            elif [ "$SWAP_AVAIL_GB" -ge 12 ]; then
+              echo "Provisioning 8GB swapfile at $SWAP_FILE..."
+              sudo fallocate -l 8G "$SWAP_FILE"
+              sudo chmod 600 "$SWAP_FILE"
+              sudo mkswap "$SWAP_FILE"
+              sudo swapon "$SWAP_FILE"
+            else
+              echo "::warning::Not enough free space (${SWAP_AVAIL_GB}GB) to provision extra swap."
+            fi
+          fi
+
+          # Tune parallelism and Java heap to avoid OOM on 16GB runners
+          if [ "$TOTAL_RAM_MB" -lt 24000 ]; then
+            BUILD_JOBS=$(( CPU_COUNT > 4 ? 4 : CPU_COUNT ))
+            echo "_JAVA_OPTIONS=-Xmx6g" >> "$GITHUB_ENV"
+          else
+            BUILD_JOBS="$CPU_COUNT"
+          fi
+
+          echo "BUILD_JOBS=$BUILD_JOBS" >> "$GITHUB_ENV"
+          echo "Using BUILD_JOBS=$BUILD_JOBS"
+          free -h
+
+      - name: Set Up Build Environment
+        run: |
+          chmod +x setup.sh init.sh device_setup.sh build.sh scripts/adapt_vendor_bp.py
+          ./setup.sh --non-interactive
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Initialize & Sync BananaDroid 14 Sources
+        if: ${{ !inputs.skip_init }}
+        run: |
+          ./init.sh
+          df -h "$ROM_DIR"
+
+      - name: Sync gts8wifi Trees & Apply Port Adaptations
+        run: |
+          ./device_setup.sh
+          df -h "$ROM_DIR"
+
+      - name: Build BananaDroid 14 (${{ inputs.build_target }})
+        run: |
+          BUILD_ARGS=(
+            --target "${{ inputs.build_target }}"
+            --variant "${{ inputs.build_variant }}"
+            --jobs "$BUILD_JOBS"
+          )
+
+          if [ "${{ inputs.edition }}" = "gapps" ]; then
+            BUILD_ARGS+=(--gapps)
+          else
+            BUILD_ARGS+=(--vanilla)
+          fi
+
+          case "${{ inputs.clean_mode }}" in
+            clean) BUILD_ARGS+=(--clean) ;;
+            installclean) BUILD_ARGS+=(--installclean) ;;
+            none) ;;
+          esac
+
+          ./build.sh "${BUILD_ARGS[@]}"
+
+      - name: Stage Artifacts & Compute Checksums
+        id: stage
+        run: |
+          set -euo pipefail
+          OUT_PRODUCT="$ROM_DIR/out/target/product/$DEVICE_CODENAME"
+          STAGE_DIR="$RUNNER_TEMP/bananadroid-release"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          shopt -s nullglob
+          CANDIDATES=(
+            "$OUT_PRODUCT"/BananaDroid-*.zip
+            "$OUT_PRODUCT"/BananaDroid-*.zip.md5sum
+            "$OUT_PRODUCT/boot.img"
+            "$OUT_PRODUCT/vendor_boot.img"
+            "$OUT_PRODUCT/dtbo.img"
+            "$OUT_PRODUCT/recovery.img"
+            "$OUT_PRODUCT/vbmeta.img"
+          )
+
+          COPIED=0
+          for src in "${CANDIDATES[@]}"; do
+            if [ -f "$src" ]; then
+              base="$(basename "$src")"
+              size_bytes=$(stat -c%s "$src")
+              # GitHub Releases limits single assets to 2 GiB (2147483648 bytes).
+              # Split files > 1950 MiB so uploads always succeed.
+              if [ "$size_bytes" -gt 2044723200 ]; then
+                echo "Splitting large asset $base (${size_bytes} bytes) into 1900M parts..."
+                split -b 1900M "$src" "$STAGE_DIR/${base}.part"
+              else
+                cp "$src" "$STAGE_DIR/$base"
+              fi
+              COPIED=$((COPIED + 1))
+            fi
+          done
+
+          if [ "$COPIED" -eq 0 ]; then
+            echo "ERROR: No expected build output files found in $OUT_PRODUCT" >&2
+            ls -la "$OUT_PRODUCT" || true
+            exit 1
+          fi
+
+          (cd "$STAGE_DIR" && sha256sum * > SHA256SUMS.txt)
+          ls -lh "$STAGE_DIR"
+
+          BUILD_DATE=$(date -u +%Y%m%d)
+          RELEASE_TAG="bananadroid-14-${DEVICE_CODENAME}-${BUILD_DATE}-run${GITHUB_RUN_NUMBER}"
+          echo "stage_dir=$STAGE_DIR" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BananaDroid-14-${{ env.DEVICE_CODENAME }}-${{ inputs.build_target }}-${{ inputs.edition }}-run${{ github.run_number }}
+          path: ${{ steps.stage.outputs.stage_dir }}/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        id: release
+        if: ${{ inputs.upload_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.stage.outputs.release_tag }}"
+          STAGE_DIR="${{ steps.stage.outputs.stage_dir }}"
+          TITLE="BananaDroid 14 (${{ env.DEVICE_CODENAME }}) - ${{ inputs.build_target }} (${{ inputs.edition }}, ${{ inputs.build_variant }})"
+
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## BananaDroid 14 Unofficial Build for Samsung Galaxy Tab S8 Wi-Fi (\`SM-X700\` / \`gts8wifi\`)
+
+          - **Target**: \`${{ inputs.build_target }}\`
+          - **Variant**: \`${{ inputs.build_variant }}\`
+          - **Edition**: \`${{ inputs.edition }}\`
+          - **Commit**: \`${{ github.sha }}\`
+          - **Workflow Run**: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+          ### Prerequisites & Flashing
+          - Update tablet to **OneUI 7.0 (Android 15)** stock firmware before flashing.
+          - Flash disabled \`vbmeta\` and compatible TWRP/OrangeFox recovery via Odin if not already installed.
+          - Format data when migrating from stock OneUI or another ROM, then flash the ROM ZIP.
+          - If the ROM ZIP was split into \`.partaa\` / \`.partab\` due to GitHub's 2 GiB asset limit, merge before flashing:
+            \`\`\`bash
+            cat BananaDroid-*.zip.part* > BananaDroid-14-gts8wifi.zip
+            \`\`\`
+
+          ### Checksums (\`SHA256SUMS.txt\`)
+          \`\`\`text
+          $(cat "$STAGE_DIR/SHA256SUMS.txt")
+          \`\`\`
+          EOF
+
+          RELEASE_FLAGS=(
+            --title "$TITLE"
+            --notes-file "$NOTES_FILE"
+          )
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
+
+          RELEASE_URL=$(gh release create "$TAG" "$STAGE_DIR"/* "${RELEASE_FLAGS[@]}")
+          echo "url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+          echo "Published release: $RELEASE_URL"
+
+      - name: Write Build Summary
+        if: always()
+        run: |
+          {
+            echo "## BananaDroid 14 Build Summary (\`gts8wifi\` / \`SM-X700\`)"
+            echo ""
+            echo "| Setting | Value |"
+            echo "| --- | --- |"
+            echo "| Runner | \`${{ inputs.runner }}\` |"
+            echo "| Target | \`${{ inputs.build_target }}\` |"
+            echo "| Edition | \`${{ inputs.edition }}\` |"
+            echo "| Variant | \`${{ inputs.build_variant }}\` |"
+            echo "| Clean Mode | \`${{ inputs.clean_mode }}\` |"
+            echo "| Outcome | \`${{ job.status }}\` |"
+            if [ -n "${{ steps.release.outputs.url }}" ]; then
+              echo "| Release | ${{ steps.release.outputs.url }} |"
+            fi
+            echo ""
+            if [ -n "${{ steps.stage.outputs.stage_dir }}" ] && [ -f "${{ steps.stage.outputs.stage_dir }}/SHA256SUMS.txt" ]; then
+              echo "### Checksums"
+              echo '```text'
+              cat "${{ steps.stage.outputs.stage_dir }}/SHA256SUMS.txt"
+              echo '```'
+            fi
+            echo "### Final Disk Usage"
+            echo '```text'
+            df -h
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

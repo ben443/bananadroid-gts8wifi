@@ -1,30 +1,56 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-# BananaDroid Repository Initialization Script
-# This script initializes the BananaDroid repository and downloads the source code
+# BananaDroid 14 Repository Initialization Script for gts8wifi (SM-X700)
+# Initializes and syncs the BananaDroid 14 ROM source tree.
 
-echo "Initializing BananaDroid repository..."
-echo "This will download the BananaDroid source code."
-echo "This may take several hours depending on your internet connection."
+ROM_DIR="${ROM_DIR:-$HOME/android/bananadroid}"
+BANANA_MANIFEST_URL="${BANANA_MANIFEST_URL:-https://github.com/bananadroid/android_manifest.git}"
+BANANA_BRANCH="${BANANA_BRANCH:-14}"
+REPO_GROUPS="${REPO_GROUPS:-default,-darwin,-cts}"
+SYNC_JOBS="${SYNC_JOBS:-$(nproc --all)}"
+CCACHE_SIZE="${CCACHE_SIZE:-50G}"
+
+export PATH="$HOME/bin:$PATH"
+
+if ! command -v repo >/dev/null 2>&1; then
+  echo "ERROR: 'repo' command not found. Run ./setup.sh first." >&2
+  exit 1
+fi
+
+echo "=== Initializing BananaDroid $BANANA_BRANCH Source Tree ==="
+echo "Directory : $ROM_DIR"
+echo "Manifest  : $BANANA_MANIFEST_URL (branch: $BANANA_BRANCH)"
+echo "Groups    : $REPO_GROUPS"
+echo "Sync jobs : $SYNC_JOBS"
 echo ""
 
-# Navigate to the android directory
-cd ~/android/bananadroid
+mkdir -p "$ROM_DIR"
+cd "$ROM_DIR"
 
-# Initialize repo with BananaDroid manifest
-echo "Initializing repo with BananaDroid manifest..."
-repo init -u https://github.com/bananadroid/android_manifest.git -b 13 --depth=1
+echo "[1/3] Running repo init..."
+repo init \
+  -u "$BANANA_MANIFEST_URL" \
+  -b "$BANANA_BRANCH" \
+  -g "$REPO_GROUPS" \
+  --git-lfs \
+  --depth=1
 
-# Sync the repo (download source code)
-echo "Syncing repo (downloading source code)..."
-echo "This will take a while. Be patient."
-repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+echo "[2/3] Syncing BananaDroid $BANANA_BRANCH source code (this may take a while)..."
+repo sync \
+  -c \
+  -j"$SYNC_JOBS" \
+  --force-sync \
+  --no-clone-bundle \
+  --no-tags \
+  --optimized-fetch \
+  --prune
 
-# Configure ccache
-echo "Configuring ccache..."
-ccache -M 50G
+echo "[3/3] Configuring ccache ($CCACHE_SIZE)..."
+if command -v ccache >/dev/null 2>&1; then
+  ccache -M "$CCACHE_SIZE"
+fi
 
 echo ""
-echo "Repository initialization complete!"
-echo "Please run the following command to set up device-specific files:"
-echo "./device_setup.sh"
+echo "BananaDroid $BANANA_BRANCH initialization complete!"
+echo "Next step: run ./device_setup.sh to sync and adapt gts8wifi (SM-X700) trees."

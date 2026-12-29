@@ -1,192 +1,95 @@
-# BananaDroid Build Tips and Tricks
+# BananaDroid 14 Build Tips and Tricks (`gts8wifi`)
 
-This document provides tips and tricks to optimize your BananaDroid build process and customize the ROM for Samsung Galaxy Tab S8.
+Optimization tips, customization workflows, and debugging commands for building BananaDroid 14 on the Samsung Galaxy Tab S8 Wi-Fi (`SM-X700` / `gts8wifi`).
 
 ## Build Optimization
 
-### Speed Up Build Time
+### 1. Configure `ccache` Effectively
 
-1. **Use ccache effectively**
-   ```bash
-   export USE_CCACHE=1
-   export CCACHE_EXEC=/usr/bin/ccache
-   ccache -M 100G  # Adjust size based on available disk space
-   ```
+```bash
+export USE_CCACHE=1
+export CCACHE_EXEC=/usr/bin/ccache
+export CCACHE_DIR="$HOME/.ccache"
+ccache -M 75G   # 50G–100G recommended depending on available SSD space
+```
 
-2. **Optimize number of jobs**
-   ```bash
-   # Use the optimal number of jobs (cores + 1)
-   make banana -j$(nproc --all)
-   ```
+### 2. Tune Parallelism for Available RAM
 
-3. **Use a fast SSD**
-   Building on an SSD rather than HDD can reduce build time significantly.
+- **32 GB+ RAM**: `./build.sh -j$(nproc --all)`
+- **16 GB RAM (+ 16–32 GB swap)**: `./build.sh -j4` (limits concurrent Soong/Clang/R8 memory spikes)
 
-4. **Increase RAM or swap space**
-   More RAM means less swapping to disk, which speeds up the build process.
+### 3. Fast Incremental / Dirty Rebuilds
 
-5. **Use a ramdisk for temporary files**
-   ```bash
-   mkdir -p /tmp/ramdisk
-   sudo mount -t tmpfs -o size=20G tmpfs /tmp/ramdisk
-   export OUT_DIR=/tmp/ramdisk/out
-   ```
+When iterating on device tree files or port patches:
 
-### Reduce Download Size
+```bash
+# Re-apply port files and patches without re-running full repo sync
+./device_setup.sh --skip-sync
 
-1. **Shallow clone**
-   ```bash
-   repo init -u https://github.com/bananadroid/android_manifest.git -b 13 --depth=1
-   ```
+# Perform an installclean rebuild (fast, clears staged partition images only)
+./build.sh --installclean
+```
 
-2. **Sync specific projects**
-   ```bash
-   repo sync device/samsung/gts8 device/samsung/sm8450-common kernel/samsung/sm8450
-   ```
+### 4. Sync Only Device-Specific Projects
 
-3. **Skip unnecessary projects**
-   Edit your local manifest to exclude projects you don't need.
+```bash
+cd ~/android/bananadroid
+repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags \
+  device/samsung/gts8wifi \
+  vendor/samsung/gts8wifi \
+  kernel/samsung/sm8450 \
+  kernel/samsung/sm8450-devicetrees \
+  kernel/samsung/sm8450-modules
+```
 
 ## Customization
 
-### Add Custom Features
+### Toggle Vanilla vs. GApps Builds
 
-1. **Custom Boot Animation**
-   - Place your custom bootanimation.zip in:
-     ```
-     vendor/banana/prebuilt/common/bootanimation/
-     ```
+BananaDroid 14 uses `WITH_GAPPS` to switch between Vanilla and GApps editions:
 
-2. **Custom System Apps**
-   - Add your apps to:
-     ```
-     vendor/banana/prebuilt/common/app/
-     ```
+```bash
+./build.sh --vanilla   # WITH_GAPPS=false (default)
+./build.sh --gapps     # WITH_GAPPS=true
+```
 
-3. **Custom Settings**
-   - Modify overlay files in:
-     ```
-     device/samsung/gts8/overlay/
-     ```
+### Device Overlays & Product Flags
 
-4. **Custom Kernel Features**
-   - Edit kernel configuration:
-     ```bash
-     cd kernel/samsung/sm8450
-     make menuconfig
-     ```
+- Edit [`port/device/samsung/gts8wifi/banana_gts8wifi.mk`](port/device/samsung/gts8wifi/banana_gts8wifi.mk) for BananaDroid product flags (`TARGET_ENABLE_BLUR`, `TARGET_BOOT_ANIMATION_RES`, `TARGET_EXCLUDE_MATLOG`, `TARGET_EXCLUDE_INNERTUNE`).
+- Device resource overlays live in `~/android/bananadroid/device/samsung/gts8wifi/overlay/` and `overlay-lineage/`.
 
-### Device-Specific Optimizations
+### Building Individual Images
 
-1. **CPU Governor Settings**
-   Create a file in `device/samsung/gts8/rootdir/etc/init.gts8.rc`:
-   ```
-   on boot
-       # Set CPU governor to performance
-       write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor performance
-   ```
+From inside `~/android/bananadroid` after running `source build/envsetup.sh && lunch banana_gts8wifi-userdebug`:
 
-2. **Display Tweaks**
-   Create an overlay for framework-res:
-   ```xml
-   <resources>
-       <integer name="config_screenBrightnessSettingDefault">128</integer>
-       <bool name="config_animateScreenLights">true</bool>
-   </resources>
-   ```
+```bash
+m bootimage        # Build boot.img (GKI 5.10 kernel)
+m vendorbootimage  # Build vendor_boot.img (ramdisk + vendor_boot modules)
+m recoveryimage    # Build recovery.img
+m vendorimage      # Build vendor.img
+```
 
-## Testing and Debugging
+## Device Debugging
 
-### ADB Debugging
+### Capture Boot / Runtime Logs via ADB
 
-1. **Enable ADB logging**
-   ```bash
-   adb logcat > logcat.txt
-   ```
+```bash
+adb logcat -b all > logcat.txt
+adb shell dmesg > dmesg.txt
+adb shell dmesg | grep -i "avc: denied" > selinux_denials.txt
+```
 
-2. **Check for errors in dmesg**
-   ```bash
-   adb shell dmesg > dmesg.txt
-   ```
+### Verify Hardware & HAL Status on Device
 
-3. **Analyze system performance**
-   ```bash
-   adb shell dumpsys meminfo
-   adb shell dumpsys cpuinfo
-   ```
-
-### Remote Debugging
-
-If you have access to another device with working ROM:
-
-1. **Use ADB over network**
-   ```bash
-   # On device
-   adb tcpip 5555
-   
-   # On computer
-   adb connect <device-ip>:5555
-   ```
-
-2. **SSH Access**
-   Install an SSH server app on the device for remote terminal access.
-
-## Advanced Techniques
-
-### Patching Source Code
-
-1. **Create patch files**
-   ```bash
-   cd path/to/project
-   git diff > ../my_patch.patch
-   ```
-
-2. **Apply patches**
-   ```bash
-   cd path/to/project
-   patch -p1 < ../my_patch.patch
-   ```
-
-### Building Specific Components
-
-1. **Build only the kernel**
-   ```bash
-   cd kernel/samsung/sm8450
-   make -j$(nproc --all)
-   ```
-
-2. **Build recovery image only**
-   ```bash
-   make recoveryimage -j$(nproc --all)
-   ```
-
-3. **Update vendor files only**
-   ```bash
-   make vendorimage -j$(nproc --all)
-   ```
-
-### Version Control
-
-1. **Keep track of your changes**
-   ```bash
-   cd device/samsung/gts8
-   git init
-   git add .
-   git commit -m "Initial device setup"
-   ```
-
-2. **Create branches for experiments**
-   ```bash
-   git checkout -b experimental_feature
-   # Make changes
-   git commit -am "Experimental feature"
-   # If it works, merge back
-   git checkout main
-   git merge experimental_feature
-   ```
+```bash
+adb shell lshal
+adb shell dumpsys SurfaceFlinger
+adb shell getprop ro.banana.version
+adb shell getprop ro.product.device
+```
 
 ## Community Resources
 
-- **BananaDroid Telegram Group**: https://t.me/bananadroid
-- **XDA Forums**: https://forum.xda-developers.com/
-- **LineageOS Wiki**: https://wiki.lineageos.org/
+- **BananaDroid**: https://github.com/bananadroid
+- **gts8wifi Upstream Trees**: https://github.com/samsung-sm8450-dev
+- **XDA Samsung Galaxy Tab S8 Forums**: https://xdaforums.com/c/samsung-galaxy-tab-s8-s8-s8-ultra.12571/

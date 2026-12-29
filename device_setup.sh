@@ -1,96 +1,150 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Device-Specific Setup Script for Samsung Galaxy Tab S8 (SM8450)
-# This script sets up device-specific repositories and configurations
+# Device-Specific Setup & Port Adaptation Script for Samsung Galaxy Tab S8 Wi-Fi (SM-X700 / gts8wifi)
+# Syncs real upstream SM8450/gts8wifi trees and applies all BananaDroid 14 port adaptations.
 
-echo "Setting up device-specific files for Samsung Galaxy Tab S8 (SM8450)..."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROM_DIR="${ROM_DIR:-$HOME/android/bananadroid}"
+SYNC_JOBS="${SYNC_JOBS:-$(nproc --all)}"
+SKIP_SYNC="${SKIP_SYNC:-false}"
+SAMSUNG_HW_UPSTREAM="https://github.com/samsung-sm8450-dev/android_hardware_samsung.git"
+SAMSUNG_HW_BRANCH="lineage-22.2"
+
+for arg in "$@"; do
+  case "$arg" in
+    --skip-sync) SKIP_SYNC="true" ;;
+    --help|-h)
+      echo "Usage: $0 [--skip-sync]"
+      echo "Env vars: ROM_DIR (default: ~/android/bananadroid), SYNC_JOBS, SKIP_SYNC"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
+export PATH="$HOME/bin:$PATH"
+
+apply_patch_idempotent() {
+  local target_dir="$1"
+  local patch_file="$2"
+  local label="$3"
+
+  if [ ! -d "$target_dir" ]; then
+    echo "ERROR: Target directory not found for $label: $target_dir" >&2
+    exit 1
+  fi
+
+  if git -C "$target_dir" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+    echo "  [skip] $label already applied."
+  elif git -C "$target_dir" apply --check "$patch_file" >/dev/null 2>&1; then
+    git -C "$target_dir" apply "$patch_file"
+    echo "  [ok] Applied $label."
+  else
+    echo "ERROR: Failed to apply $label ($patch_file) cleanly in $target_dir" >&2
+    exit 1
+  fi
+}
+
+echo "=== Samsung Galaxy Tab S8 Wi-Fi (gts8wifi / SM-X700) BananaDroid 14 Device Setup ==="
+echo "Port repo : $SCRIPT_DIR"
+echo "ROM dir   : $ROM_DIR"
 echo ""
 
-# Navigate to the android directory
-cd ~/android/bananadroid
+if [ ! -d "$ROM_DIR" ]; then
+  echo "ERROR: ROM directory does not exist: $ROM_DIR" >&2
+  echo "Run ./init.sh first to initialize the BananaDroid 14 source tree." >&2
+  exit 1
+fi
 
-# Create local manifests directory if it doesn't exist
+cd "$ROM_DIR"
+
+echo "[1/6] Installing local manifest (gts8wifi.xml)..."
 mkdir -p .repo/local_manifests
+rm -f .repo/local_manifests/gts8.xml
+cp "$SCRIPT_DIR/local_manifests/gts8wifi.xml" .repo/local_manifests/gts8wifi.xml
 
-# Create a local manifest file for Galaxy Tab S8
-cat > .repo/local_manifests/gts8.xml << EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<manifest>
-  <!-- Samsung Galaxy Tab S8 (SM8450) device repositories -->
-  <project name="LineageOS/android_device_samsung_gts8" path="device/samsung/gts8" remote="github" revision="lineage-20" />
-  <project name="LineageOS/android_device_samsung_sm8450-common" path="device/samsung/sm8450-common" remote="github" revision="lineage-20" />
-  <project name="LineageOS/android_kernel_samsung_sm8450" path="kernel/samsung/sm8450" remote="github" revision="lineage-20" />
-  <project name="TheMuppets/proprietary_vendor_samsung" path="vendor/samsung" remote="github" revision="lineage-20" />
-  
-  <!-- Hardware repositories -->
-  <project name="LineageOS/android_hardware_samsung" path="hardware/samsung" remote="github" revision="lineage-20" />
-</manifest>
-EOF
+if [ "$SKIP_SYNC" != "true" ]; then
+  if ! command -v repo >/dev/null 2>&1; then
+    echo "ERROR: 'repo' command not found. Run ./setup.sh first." >&2
+    exit 1
+  fi
+  echo "[2/6] Syncing gts8wifi device, vendor, kernel, modules, devicetrees, and Clang r416183b..."
+  repo sync \
+    -c \
+    -j"$SYNC_JOBS" \
+    --force-sync \
+    --no-clone-bundle \
+    --no-tags \
+    --optimized-fetch \
+    device/samsung/gts8wifi \
+    vendor/samsung/gts8wifi \
+    kernel/samsung/sm8450 \
+    kernel/samsung/sm8450-devicetrees \
+    kernel/samsung/sm8450-modules \
+    prebuilts/clang/kernel/linux-x86/clang-r416183b
+else
+  echo "[2/6] Skipping repo sync (--skip-sync)."
+fi
 
-# Sync the new repositories
-echo "Syncing device-specific repositories..."
-repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+echo "[3/6] Installing BananaDroid 14 device tree port files into device/samsung/gts8wifi..."
+DEVICE_DIR="$ROM_DIR/device/samsung/gts8wifi"
+if [ ! -d "$DEVICE_DIR" ]; then
+  echo "ERROR: $DEVICE_DIR not found. Sync the local manifest first." >&2
+  exit 1
+fi
 
-# Create device adaptation patches directory
-mkdir -p device_patches
+cp -v "$SCRIPT_DIR/port/device/samsung/gts8wifi/AndroidProducts.mk" "$DEVICE_DIR/AndroidProducts.mk"
+cp -v "$SCRIPT_DIR/port/device/samsung/gts8wifi/banana_gts8wifi.mk" "$DEVICE_DIR/banana_gts8wifi.mk"
+cp -v "$SCRIPT_DIR/port/device/samsung/gts8wifi/Android.bp" "$DEVICE_DIR/Android.bp"
+cp -v "$SCRIPT_DIR/port/device/samsung/gts8wifi/Android.mk" "$DEVICE_DIR/Android.mk"
+cp -v "$SCRIPT_DIR/port/device/samsung/gts8wifi/BoardConfig.mk" "$DEVICE_DIR/BoardConfig.mk"
+cp -v "$SCRIPT_DIR/port/device/samsung/gts8wifi/device.mk" "$DEVICE_DIR/device.mk"
+rm -f "$DEVICE_DIR/lineage_gts8wifi.mk"
 
-# Create a patch file for device adaptation
-cat > device_patches/device_adaptation.patch << EOF
-diff --git a/device/samsung/gts8/banana_gts8.mk b/device/samsung/gts8/banana_gts8.mk
-new file mode 100644
-index 0000000..1111111
---- /dev/null
-+++ b/device/samsung/gts8/banana_gts8.mk
-@@ -0,0 +1,41 @@
-+#
-+# Copyright (C) 2023 The BananaDroid Project
-+#
-+# Licensed under the Apache License, Version 2.0 (the "License");
-+# you may not use this file except in compliance with the License.
-+# You may obtain a copy of the License at
-+#
-+#      http://www.apache.org/licenses/LICENSE-2.0
-+#
-+# Unless required by applicable law or agreed to in writing, software
-+# distributed under the License is distributed on an "AS IS" BASIS,
-+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+# See the License for the specific language governing permissions and
-+# limitations under the License.
-+#
-+
-+# Inherit from those products. Most specific first.
-+\$(call inherit-product, \$(SRC_TARGET_DIR)/product/core_64_bit.mk)
-+\$(call inherit-product, \$(SRC_TARGET_DIR)/product/full_base_telephony.mk)
-+
-+# Inherit from device
-+\$(call inherit-product, device/samsung/gts8/device.mk)
-+
-+# Inherit some common BananaDroid stuff
-+\$(call inherit-product, vendor/banana/config/common.mk)
-+
-+# Device identifier
-+PRODUCT_NAME := banana_gts8
-+PRODUCT_DEVICE := gts8
-+PRODUCT_BRAND := samsung
-+PRODUCT_MODEL := SM-X700
-+PRODUCT_MANUFACTURER := samsung
-+
-+PRODUCT_GMS_CLIENTID_BASE := android-samsung
-+
-+PRODUCT_BUILD_PROP_OVERRIDES += \\
-+    PRIVATE_BUILD_DESC="gts8wifixx-user 13 TP1A.220624.014 X700XXU1AWF1 release-keys"
-+
-+BUILD_FINGERPRINT := samsung/gts8wifixx/gts8wifi:13/TP1A.220624.014/X700XXU1AWF1:user/release-keys
-+
-+BANANA_BUILD_TYPE := OFFICIAL
-EOF
+echo "[4/6] Importing Samsung Fingerprint (AIDL V3), S-Pen HAL, SPenActions, and VINTF matrix into hardware/samsung..."
+HW_SAMSUNG_DIR="$ROM_DIR/hardware/samsung"
+if [ ! -d "$HW_SAMSUNG_DIR" ]; then
+  echo "ERROR: $HW_SAMSUNG_DIR not found. Ensure BananaDroid 14 sources are synced." >&2
+  exit 1
+fi
 
-# Apply the device adaptation patch
-echo "Applying device adaptation patches..."
-cd ~/android/bananadroid
-patch -p1 < device_patches/device_adaptation.patch
+TMP_HW_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_HW_DIR"' EXIT
+
+git clone --depth=1 -b "$SAMSUNG_HW_BRANCH" "$SAMSUNG_HW_UPSTREAM" "$TMP_HW_DIR/hardware_samsung"
+
+for subdir in aidl/fingerprint aidl/spen interfaces/spen SPenActions vintf; do
+  rm -rf "${HW_SAMSUNG_DIR:?}/$subdir"
+  mkdir -p "$(dirname "$HW_SAMSUNG_DIR/$subdir")"
+  cp -a "$TMP_HW_DIR/hardware_samsung/$subdir" "$HW_SAMSUNG_DIR/$subdir"
+done
+
+apply_patch_idempotent \
+  "$HW_SAMSUNG_DIR" \
+  "$SCRIPT_DIR/port/patches/hardware_samsung_fingerprint_v3.patch" \
+  "Samsung Fingerprint AIDL V3 (Android 14)"
+
+echo "[5/6] Patching hardware/qcom-caf/sm8450/audio/pal for TARGET_PROVIDES_LIBAR_PAL opt-out..."
+apply_patch_idempotent \
+  "$ROM_DIR/hardware/qcom-caf/sm8450/audio/pal" \
+  "$SCRIPT_DIR/port/patches/arpal_lx_opt_out.patch" \
+  "arpal-lx libar-pal opt-out"
+
+echo "[6/6] Adapting vendor/samsung/gts8wifi Android.bp/gts8wifi-vendor.mk for BananaDroid 14 Soong..."
+python3 "$SCRIPT_DIR/scripts/adapt_vendor_bp.py" "$ROM_DIR/vendor/samsung/gts8wifi"
 
 echo ""
-echo "Device-specific setup complete!"
-echo "You can now start the build process by running:"
-echo "./build.sh"
+echo "=== gts8wifi BananaDroid 14 Device Setup Complete! ==="
+echo "Summary of adaptations applied:"
+echo "  - Local manifest  : .repo/local_manifests/gts8wifi.xml"
+echo "  - Product config  : banana_gts8wifi (SM-X700, Wi-Fi tablet, BananaDroid 14)"
+echo "  - Device tree     : BoardConfig.mk, device.mk, Android.bp, Android.mk, AndroidProducts.mk"
+echo "  - Hardware HALs   : Samsung Fingerprint (AIDL V3), S-Pen HAL + SPenActions, Samsung VINTF matrix"
+echo "  - QCOM Audio PAL  : TARGET_PROVIDES_LIBAR_PAL opt-out for prebuilt vendor libar-pal"
+echo "  - Vendor blobs    : Removed A15-only install_symlink blocks (installed via device Android.mk)"
+echo ""
+echo "Next step: run ./build.sh [--gapps] [--clean|--installclean]"
