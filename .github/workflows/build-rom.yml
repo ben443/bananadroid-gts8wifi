@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Runner label (e.g. ubuntu-24.04, self-hosted, or a larger GitHub runner label)"
+        description: "Runner label (self-hosted or larger runner recommended; ubuntu-24.04 has ~75-120GB max disk)"
         type: string
         default: "ubuntu-24.04"
       edition:
@@ -39,6 +39,18 @@ on:
           - installclean
           - clean
         default: none
+      slim_sync:
+        description: "Skip unused Pixel/non-SM8450 repos via local_manifests/slim.xml"
+        type: boolean
+        default: true
+      prune_repo_after_sync:
+        description: "Delete .repo metadata after sync on ephemeral runners to reclaim ~40-50GB before compiling"
+        type: boolean
+        default: true
+      allow_low_disk:
+        description: "Bypass pre-flight disk check (may fail mid-build on small runners)"
+        type: boolean
+        default: false
       skip_init:
         description: "Skip init.sh (reuse existing ROM_DIR on self-hosted runners)"
         type: boolean
@@ -69,12 +81,13 @@ jobs:
       DEVICE_CODENAME: gts8wifi
       NON_INTERACTIVE: "true"
       BANANA_BUILD_TYPE: UNOFFICIAL
+      SLIM_SYNC: ${{ inputs.slim_sync }}
 
     steps:
       - name: Checkout Port Repository
         uses: actions/checkout@v4
 
-      - name: Prepare Disk Space & Workspace Path
+      - name: Prepare Disk Space & Pre-Flight Capacity Check
         id: workspace
         run: |
           set -euo pipefail
@@ -108,20 +121,45 @@ jobs:
             fi
             sudo apt-get clean || true
 
-            # Pick the filesystem with the most free space (/mnt ephemeral SSD vs /)
-            ROOT_AVAIL_KB=$(df -Pk / | awk 'NR==2 {print $4}')
-            MNT_AVAIL_KB=0
-            if [ -d /mnt ] && mountpoint -q /mnt 2>/dev/null; then
-              MNT_AVAIL_KB=$(df -Pk /mnt | awk 'NR==2 {print $4}')
+            ROOT_DEV=$(df -P / | awk 'NR==2 {print $1}')
+            ROOT_AVAIL_GB=$(df -BG / | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+            MNT_DEV=""
+            MNT_AVAIL_GB=0
+            HAS_SEPARATE_MNT="false"
+
+            if [ -d /mnt ]; then
+              MNT_DEV=$(df -P /mnt | awk 'NR==2 {print $1}')
+              if [ "$MNT_DEV" != "$ROOT_DEV" ]; then
+                HAS_SEPARATE_MNT="true"
+                MNT_AVAIL_GB=$(df -BG /mnt | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+              fi
             fi
 
-            if [ "$MNT_AVAIL_KB" -gt "$ROOT_AVAIL_KB" ]; then
+            if [ "$HAS_SEPARATE_MNT" = "true" ] && [ "$MNT_AVAIL_GB" -ge "$ROOT_AVAIL_GB" ]; then
               ROM_DIR="/mnt/bananadroid"
               sudo mkdir -p "$ROM_DIR"
               sudo chown -R "$(id -u):$(id -g)" "$ROM_DIR"
+              # If root has >=40GB spare, place OUT_DIR on / so source and build output span both disks
+              if [ "$ROOT_AVAIL_GB" -ge 40 ]; then
+                OUT_DIR_CUSTOM="$HOME/android/out"
+                mkdir -p "$OUT_DIR_CUSTOM"
+                echo "OUT_DIR_COMMON_BASE=$OUT_DIR_CUSTOM" >> "$GITHUB_ENV"
+              fi
+              COMBINED_AVAIL_GB=$((MNT_AVAIL_GB + ROOT_AVAIL_GB))
+            elif [ "$HAS_SEPARATE_MNT" = "true" ]; then
+              ROM_DIR="$HOME/android/bananadroid"
+              mkdir -p "$ROM_DIR"
+              if [ "$MNT_AVAIL_GB" -ge 40 ]; then
+                OUT_DIR_CUSTOM="/mnt/bananadroid-out"
+                sudo mkdir -p "$OUT_DIR_CUSTOM"
+                sudo chown -R "$(id -u):$(id -g)" "$OUT_DIR_CUSTOM"
+                echo "OUT_DIR_COMMON_BASE=$OUT_DIR_CUSTOM" >> "$GITHUB_ENV"
+              fi
+              COMBINED_AVAIL_GB=$((MNT_AVAIL_GB + ROOT_AVAIL_GB))
             else
               ROM_DIR="$HOME/android/bananadroid"
               mkdir -p "$ROM_DIR"
+              COMBINED_AVAIL_GB="$ROOT_AVAIL_GB"
             fi
 
             CCACHE_SIZE="10G"
@@ -129,22 +167,40 @@ jobs:
           else
             ROM_DIR="${RUNNER_WORKSPACE}/bananadroid"
             mkdir -p "$ROM_DIR"
+            COMBINED_AVAIL_GB=$(df -BG "$ROM_DIR" | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+            HAS_SEPARATE_MNT="false"
             CCACHE_SIZE="50G"
             USE_CCACHE="1"
           fi
 
-          AVAIL_GB=$(df -BG "$ROM_DIR" | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+          ROM_AVAIL_GB=$(df -BG "$ROM_DIR" | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
           echo "ROM_DIR=$ROM_DIR" >> "$GITHUB_ENV"
           echo "CCACHE_SIZE=$CCACHE_SIZE" >> "$GITHUB_ENV"
           echo "USE_CCACHE=$USE_CCACHE" >> "$GITHUB_ENV"
-          echo "Selected ROM_DIR=$ROM_DIR (${AVAIL_GB}GB free)"
-
-          if [ "${{ inputs.build_target }}" = "banana" ] && [ "$AVAIL_GB" -lt 180 ]; then
-            echo "::warning::Available disk space (${AVAIL_GB}GB) is below the ~200GB+ typically required for a full BananaDroid 14 build. Consider using a larger GitHub runner or a self-hosted runner if the build runs out of space."
-          fi
+          echo "has_separate_mnt=$HAS_SEPARATE_MNT" >> "$GITHUB_OUTPUT"
+          echo "rom_avail_gb=$ROM_AVAIL_GB" >> "$GITHUB_OUTPUT"
+          echo "combined_avail_gb=$COMBINED_AVAIL_GB" >> "$GITHUB_OUTPUT"
 
           echo "=== Disk After Cleanup ==="
           df -h
+          echo "Selected ROM_DIR=$ROM_DIR (${ROM_AVAIL_GB}GB free; combined usable: ${COMBINED_AVAIL_GB}GB)"
+
+          # Pre-flight fail-fast disk check so the runner agent never crashes with ENOSPC
+          if [ "${{ inputs.build_target }}" = "banana" ]; then
+            MIN_REQUIRED_GB=130
+          else
+            MIN_REQUIRED_GB=85
+          fi
+
+          if [ "$COMBINED_AVAIL_GB" -lt "$MIN_REQUIRED_GB" ]; then
+            MSG="Insufficient disk space for target '${{ inputs.build_target }}': ${COMBINED_AVAIL_GB}GB free (minimum ~${MIN_REQUIRED_GB}GB required even with slim sync & .repo pruning; ~200GB+ recommended). Run this workflow on a self-hosted runner or larger GitHub runner, or set allow_low_disk=true to force an attempt."
+            if [ "${{ inputs.allow_low_disk }}" = "true" ]; then
+              echo "::warning::$MSG"
+            else
+              echo "::error::$MSG"
+              exit 1
+            fi
+          fi
 
       - name: Configure Swap & Build Parallelism
         run: |
@@ -152,36 +208,42 @@ jobs:
           TOTAL_RAM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
           TOTAL_SWAP_MB=$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo)
           CPU_COUNT=$(nproc --all)
+          ROM_AVAIL_GB="${{ steps.workspace.outputs.rom_avail_gb }}"
 
           echo "Detected RAM: ${TOTAL_RAM_MB}MB | Swap: ${TOTAL_SWAP_MB}MB | CPUs: ${CPU_COUNT}"
 
+          # Only provision extra swap on ephemeral runners when RAM < 28GB AND it will not starve ROM_DIR
           if [ "${{ steps.workspace.outputs.is_self_hosted }}" = "false" ] && [ "$TOTAL_RAM_MB" -lt 28000 ] && [ "$TOTAL_SWAP_MB" -lt 12000 ]; then
-            SWAP_FILE="/swapfile_rom"
-            # Place swap on / if ROM_DIR is on /mnt (and vice versa) so it doesn't eat ROM_DIR space
-            if [[ "$ROM_DIR" == /mnt/* ]]; then
-              SWAP_AVAIL_GB=$(df -BG / | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+            SWAP_FILE=""
+            SWAP_SIZE_GB=0
+
+            if [ "${{ steps.workspace.outputs.has_separate_mnt }}" = "true" ]; then
+              if [[ "$ROM_DIR" == /mnt/* ]]; then
+                OTHER_AVAIL_GB=$(df -BG / | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+                if [ "$OTHER_AVAIL_GB" -ge 24 ]; then
+                  SWAP_FILE="/swapfile_rom"
+                  SWAP_SIZE_GB=12
+                fi
+              else
+                OTHER_AVAIL_GB=$(df -BG /mnt | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+                if [ "$OTHER_AVAIL_GB" -ge 24 ]; then
+                  SWAP_FILE="/mnt/swapfile_rom"
+                  SWAP_SIZE_GB=12
+                fi
+              fi
+            elif [ "$ROM_AVAIL_GB" -ge 220 ]; then
               SWAP_FILE="/swapfile_rom"
-            elif [ -d /mnt ] && mountpoint -q /mnt 2>/dev/null; then
-              SWAP_AVAIL_GB=$(df -BG /mnt | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
-              SWAP_FILE="/mnt/swapfile_rom"
+              SWAP_SIZE_GB=16
             else
-              SWAP_AVAIL_GB=$(df -BG / | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
+              echo "::notice::Skipping swapfile creation on the same disk as ROM_DIR (${ROM_AVAIL_GB}GB free) to preserve build space."
             fi
 
-            if [ "$SWAP_AVAIL_GB" -ge 20 ]; then
-              echo "Provisioning 16GB swapfile at $SWAP_FILE..."
-              sudo fallocate -l 16G "$SWAP_FILE"
+            if [ -n "$SWAP_FILE" ] && [ "$SWAP_SIZE_GB" -gt 0 ]; then
+              echo "Provisioning ${SWAP_SIZE_GB}GB swapfile at $SWAP_FILE..."
+              sudo fallocate -l "${SWAP_SIZE_GB}G" "$SWAP_FILE"
               sudo chmod 600 "$SWAP_FILE"
               sudo mkswap "$SWAP_FILE"
               sudo swapon "$SWAP_FILE"
-            elif [ "$SWAP_AVAIL_GB" -ge 12 ]; then
-              echo "Provisioning 8GB swapfile at $SWAP_FILE..."
-              sudo fallocate -l 8G "$SWAP_FILE"
-              sudo chmod 600 "$SWAP_FILE"
-              sudo mkswap "$SWAP_FILE"
-              sudo swapon "$SWAP_FILE"
-            else
-              echo "::warning::Not enough free space (${SWAP_AVAIL_GB}GB) to provision extra swap."
             fi
           fi
 
@@ -214,6 +276,14 @@ jobs:
           ./device_setup.sh
           df -h "$ROM_DIR"
 
+      - name: Prune .repo Metadata on Ephemeral Runner
+        if: ${{ steps.workspace.outputs.is_self_hosted == 'false' && inputs.prune_repo_after_sync }}
+        run: |
+          set -euo pipefail
+          echo "Reclaiming disk space by removing $ROM_DIR/.repo after sync and patching..."
+          rm -rf "$ROM_DIR/.repo"
+          df -h
+
       - name: Build BananaDroid 14 (${{ inputs.build_target }})
         run: |
           BUILD_ARGS=(
@@ -240,7 +310,12 @@ jobs:
         id: stage
         run: |
           set -euo pipefail
-          OUT_PRODUCT="$ROM_DIR/out/target/product/$DEVICE_CODENAME"
+          if [ -n "${OUT_DIR_COMMON_BASE:-}" ]; then
+            OUT_PRODUCT="$OUT_DIR_COMMON_BASE/$(basename "$ROM_DIR")/target/product/$DEVICE_CODENAME"
+          else
+            OUT_PRODUCT="$ROM_DIR/out/target/product/$DEVICE_CODENAME"
+          fi
+
           STAGE_DIR="$RUNNER_TEMP/bananadroid-release"
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR"
@@ -355,7 +430,8 @@ jobs:
             echo "| Target | \`${{ inputs.build_target }}\` |"
             echo "| Edition | \`${{ inputs.edition }}\` |"
             echo "| Variant | \`${{ inputs.build_variant }}\` |"
-            echo "| Clean Mode | \`${{ inputs.clean_mode }}\` |"
+            echo "| Slim Sync | \`${{ inputs.slim_sync }}\` |"
+            echo "| Prune .repo | \`${{ inputs.prune_repo_after_sync }}\` |"
             echo "| Outcome | \`${{ job.status }}\` |"
             if [ -n "${{ steps.release.outputs.url }}" ]; then
               echo "| Release | ${{ steps.release.outputs.url }} |"

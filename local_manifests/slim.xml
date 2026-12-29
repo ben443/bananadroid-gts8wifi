@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!--
+    Optional slimming manifest for space-constrained builds of BananaDroid 14 (gts8wifi / SM8450).
+    Removes unused SoC HALs, unrelated board trees, and unneeded legacy GCC toolchains
+    before `repo sync` without touching anything required by SM8450 / taro / gts8wifi.
+  -->
+
+  <!-- Unused Linaro board trees from AOSP default.xml -->
+  <remove-project name="device/linaro/dragonboard" optional="true" />
+  <remove-project name="device/linaro/dragonboard-kernel" optional="true" />
+  <remove-project name="device/linaro/hikey" optional="true" />
+  <remove-project name="device/linaro/hikey-kernel" optional="true" />
+  <remove-project name="device/linaro/poplar" optional="true" />
+  <remove-project name="device/linaro/poplar-kernel" optional="true" />
+
+  <!-- Unused vendor/SoC sepolicy and hardware trees -->
+  <remove-project path="device/mediatek/sepolicy_vndr" name="android_device_mediatek_sepolicy_vndr" optional="true" />
+  <remove-project path="device/qcom/sepolicy-legacy-um" name="android_device_qcom_sepolicy" optional="true" />
+  <remove-project path="device/qcom/sepolicy_vndr/legacy-um" name="android_device_qcom_sepolicy_vndr" optional="true" />
+  <remove-project path="device/qcom/sepolicy_vndr/sm8550" name="android_device_qcom_sepolicy_vndr" optional="true" />
+  <remove-project path="hardware/xiaomi" name="android_hardware_xiaomi" optional="true" />
+
+  <!-- Unused non-SM8450 QCOM CAF audio/display/media HALs -->
+  <remove-project path="hardware/qcom-caf/msm8996/audio" name="android_hardware_qcom_audio" optional="true" />
+  <remove-project path="hardware/qcom-caf/msm8996/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/msm8996/media" name="android_hardware_qcom_media" optional="true" />
+  <remove-project path="hardware/qcom-caf/msm8998/audio" name="android_hardware_qcom_audio" optional="true" />
+  <remove-project path="hardware/qcom-caf/msm8998/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/msm8998/media" name="android_hardware_qcom_media" optional="true" />
+  <remove-project path="hardware/qcom-caf/sdm660/audio" name="android_hardware_qcom_audio" optional="true" />
+  <remove-project path="hardware/qcom-caf/sdm660/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/sdm660/media" name="android_hardware_qcom_media" optional="true" />
+  <remove-project path="hardware/qcom-caf/sdm845/audio" name="android_hardware_qcom_audio" optional="true" />
+  <remove-project path="hardware/qcom-caf/sdm845/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/sdm845/media" name="android_hardware_qcom_media" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8150/audio" name="android_hardware_qcom_audio" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8150/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8150/media" name="android_hardware_qcom_media" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8250/audio" name="android_hardware_qcom_audio" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8250/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8250/media" name="android_hardware_qcom_media" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8350/audio" name="android_hardware_qcom_audio" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8350/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8350/media" name="android_hardware_qcom_media" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8550/audio/agm" name="android_vendor_qcom_opensource_agm" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8550/audio/pal" name="android_vendor_qcom_opensource_arpal-lx" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8550/audio/primary-hal" name="android_hardware_qcom_audio-ar" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8550/display" name="android_hardware_qcom_display" optional="true" />
+  <remove-project path="hardware/qcom-caf/sm8550/media" name="android_hardware_qcom_media" optional="true" />
+
+  <!-- Unused legacy GCC 4.9 toolchains (SM8450 GKI 5.10 builds with Clang r416183b / NO_GCC) -->
+  <remove-project path="prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9" name="android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9" optional="true" />
+  <remove-project path="prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9" name="android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9" optional="true" />
+  <remove-project path="prebuilts/gcc/linux-x86/x86/x86_64-linux-android-4.9" name="android_prebuilts_gcc_linux-x86_x86_x86_64-linux-android-4.9" optional="true" />
+</manifest>
