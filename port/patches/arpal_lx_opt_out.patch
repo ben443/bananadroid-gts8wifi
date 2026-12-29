@@ -1,0 +1,35 @@
+diff --git a/Android.mk b/Android.mk
+index 1111111..2222222 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -22,6 +22,7 @@ include $(BUILD_HEADER_LIBRARY)
+ 
+ ifneq ($(QCPATH),)
+ 
++ifneq ($(TARGET_PROVIDES_LIBAR_PAL),true)
+ include $(CLEAR_VARS)
+ 
+ LOCAL_MODULE        := libar-pal
+@@ -156,6 +157,7 @@ LOCAL_SHARED_LIBRARIES += libtinyalsa libtinycompress
+ endif
+ 
+ include $(BUILD_SHARED_LIBRARY)
++endif
+ 
+ endif
+ 
+diff --git a/ipc/HwBinders/pal_ipc_server/Android.mk b/ipc/HwBinders/pal_ipc_server/Android.mk
+index 1111111..2222222 100644
+--- a/ipc/HwBinders/pal_ipc_server/Android.mk
++++ b/ipc/HwBinders/pal_ipc_server/Android.mk
+@@ -1,3 +1,4 @@
++ifneq ($(TARGET_PROVIDES_LIBAR_PAL),true)
+ LOCAL_PATH := $(call my-dir)
+ include $(CLEAR_VARS)
+ 
+@@ -36,4 +37,5 @@ LOCAL_HEADER_LIBRARIES := \
+     libarpal_headers
+ 
+ include $(BUILD_SHARED_LIBRARY)
++endif
+ 

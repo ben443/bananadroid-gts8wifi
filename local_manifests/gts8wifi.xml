@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!--
+    Local manifest for Samsung Galaxy Tab S8 Wi-Fi (SM-X700 / gts8wifi)
+    Target ROM: BananaDroid 14 (Android 14 / SM8450 / taro)
+
+    Note: BananaDroid 14 already tracks:
+      - hardware/samsung (Android 14 native health/sensors/vibrator HALs)
+      - hardware/qcom-caf/common
+      - hardware/qcom-caf/sm8450/{display,media,audio/*}
+      - hardware/google/{interfaces,pixel,pixel-sepolicy}
+      - hardware/banana/interfaces (vendor.lineage.health-service.default)
+      - device/qcom/sepolicy_vndr/sm8450
+  -->
+
+  <!-- Device tree (adapted for BananaDroid 14 by device_setup.sh) -->
+  <project path="device/samsung/gts8wifi"
+           name="samsung-sm8450-dev/android_device_samsung_gts8wifi"
+           remote="github"
+           revision="lineage-22.2" />
+
+  <!-- Proprietary vendor blobs (OneUI 7 / SM-X700) -->
+  <project path="vendor/samsung/gts8wifi"
+           name="samsung-sm8450-dev/proprietary_vendor_samsung_gts8wifi"
+           remote="github"
+           revision="lineage-22.2"
+           clone-depth="1" />
+
+  <!-- SM8450 GKI 5.10 kernel, devicetrees, and out-of-tree kernel modules -->
+  <project path="kernel/samsung/sm8450"
+           name="samsung-sm8450-dev/android_kernel_samsung_sm8450"
+           remote="github"
+           revision="lineage-22.2"
+           clone-depth="1" />
+
+  <project path="kernel/samsung/sm8450-devicetrees"
+           name="samsung-sm8450-dev/android_kernel_samsung_sm8450-devicetrees"
+           remote="github"
+           revision="lineage-22.2"
+           clone-depth="1" />
+
+  <project path="kernel/samsung/sm8450-modules"
+           name="samsung-sm8450-dev/android_kernel_samsung_sm8450-modules"
+           remote="github"
+           revision="lineage-22.2"
+           clone-depth="1" />
+
+  <!-- Prebuilt kernel Clang toolchain required by SM8450 GKI 5.10 kernel -->
+  <project path="prebuilts/clang/kernel/linux-x86/clang-r416183b"
+           name="LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b"
+           remote="github"
+           revision="lineage-20.0"
+           clone-depth="1" />
+</manifest>
