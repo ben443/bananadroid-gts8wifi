@@ -41,7 +41,11 @@ jobs:
               "prebuilts/clang/kernel/linux-x86/clang-r416183b",
           ]:
               assert req in paths, f"Missing project path: {req}"
-          print("Manifest XML valid:", sorted(paths))
+          slim = ET.parse("local_manifests/slim.xml")
+          removed = slim.getroot().findall("remove-project")
+          assert len(removed) > 0, "slim.xml has no remove-project entries"
+          assert all(r.attrib.get("optional") == "true" for r in removed), "slim.xml entries must be optional=true"
+          print(f"Manifest XML valid: {len(paths)} projects, {len(removed)} optional slim removals")
           '
 
       - name: Validate Python Vendor Adapter

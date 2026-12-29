@@ -115,7 +115,11 @@ esac
 echo "Compiling BananaDroid 14 (m ${BUILD_TARGET} -j${BUILD_JOBS})..."
 m "$BUILD_TARGET" -j"$BUILD_JOBS"
 
-OUT_DIR_PRODUCT="$ROM_DIR/out/target/product/$DEVICE"
+if [ -n "${OUT_DIR_COMMON_BASE:-}" ]; then
+  OUT_DIR_PRODUCT="$OUT_DIR_COMMON_BASE/$(basename "$ROM_DIR")/target/product/$DEVICE"
+else
+  OUT_DIR_PRODUCT="$ROM_DIR/out/target/product/$DEVICE"
+fi
 echo ""
 echo "=== Build completed successfully! ==="
 echo "Output directory: $OUT_DIR_PRODUCT"
