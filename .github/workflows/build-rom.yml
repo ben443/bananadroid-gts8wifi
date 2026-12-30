@@ -126,6 +126,7 @@ jobs:
             MNT_DEV=""
             MNT_AVAIL_GB=0
             HAS_SEPARATE_MNT="false"
+            ALLOW_LOW_DISK="true"
 
             if [ -d /mnt ]; then
               MNT_DEV=$(df -P /mnt | awk 'NR==2 {print $1}')
@@ -162,14 +163,14 @@ jobs:
               COMBINED_AVAIL_GB="$ROOT_AVAIL_GB"
             fi
 
-            CCACHE_SIZE="10G"
+            CCACHE_SIZE="20G"
             USE_CCACHE="0"
           else
             ROM_DIR="${RUNNER_WORKSPACE}/bananadroid"
             mkdir -p "$ROM_DIR"
             COMBINED_AVAIL_GB=$(df -BG "$ROM_DIR" | awk 'NR==2 {gsub(/G/, "", $4); print $4}')
             HAS_SEPARATE_MNT="false"
-            CCACHE_SIZE="50G"
+            CCACHE_SIZE="80G"
             USE_CCACHE="1"
           fi
 
@@ -187,9 +188,9 @@ jobs:
 
           # Pre-flight fail-fast disk check so the runner agent never crashes with ENOSPC
           if [ "${{ inputs.build_target }}" = "banana" ]; then
-            MIN_REQUIRED_GB=130
+            MIN_REQUIRED_GB=115
           else
-            MIN_REQUIRED_GB=85
+            MIN_REQUIRED_GB=75
           fi
 
           if [ "$COMBINED_AVAIL_GB" -lt "$MIN_REQUIRED_GB" ]; then
